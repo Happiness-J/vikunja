@@ -295,22 +295,37 @@ func (t *Task) ReadAll(_ *xorm.Session, _ web.Auth, _ string, _ int, _ int) (res
 	return nil, 0, 0, nil
 }
 
+// sqliteDateTimeLayout is the naive UTC text xorm writes into SQLite DATETIME
+// columns (see dialects.FormatColumnTime). Binding a time.Time instead makes
+// mattn/go-sqlite3 send "2006-01-02 15:04:05-07:00", which sorts before the
+// stored value, so a due date exactly on the boundary fails <, >= and =.
+const sqliteDateTimeLayout = "2006-01-02 15:04:05"
+
+func filterValue(value interface{}) interface{} {
+	t, isTime := value.(time.Time)
+	if !isTime || db.Type() != schemas.SQLITE {
+		return value
+	}
+	return t.UTC().Format(sqliteDateTimeLayout)
+}
+
 func getFilterCond(f *taskFilter, includeNulls bool) (cond builder.Cond, err error) {
 	field := f.field
+	value := filterValue(f.value)
 
 	switch f.comparator {
 	case taskFilterComparatorEquals:
-		cond = &builder.Eq{field: f.value}
+		cond = &builder.Eq{field: value}
 	case taskFilterComparatorNotEquals:
-		cond = &builder.Neq{field: f.value}
+		cond = &builder.Neq{field: value}
 	case taskFilterComparatorGreater:
-		cond = &builder.Gt{field: f.value}
+		cond = &builder.Gt{field: value}
 	case taskFilterComparatorGreateEquals:
-		cond = &builder.Gte{field: f.value}
+		cond = &builder.Gte{field: value}
 	case taskFilterComparatorLess:
-		cond = &builder.Lt{field: f.value}
+		cond = &builder.Lt{field: value}
 	case taskFilterComparatorLessEquals:
-		cond = &builder.Lte{field: f.value}
+		cond = &builder.Lte{field: value}
 	case taskFilterComparatorLike:
 		val, is := f.value.(string)
 		if !is {

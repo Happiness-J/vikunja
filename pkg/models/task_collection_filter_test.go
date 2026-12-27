@@ -18,10 +18,13 @@ package models
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	"code.vikunja.io/api/pkg/config"
+	"code.vikunja.io/api/pkg/db"
+	"code.vikunja.io/api/pkg/user"
 
 	datemath "github.com/jszwedko/go-datemath"
 	"github.com/stretchr/testify/assert"
@@ -649,4 +652,56 @@ func TestDatemathBusinessDayLimitTaskValues(t *testing.T) {
 		_, err := getTaskFiltersFromFilterString(`title like "order-20240101b" && due_date > now+6000b`, "UTC")
 		require.NoError(t, err)
 	})
+}
+
+// SQLite stores DATETIME as naive UTC text, while a bound time.Time is sent
+// with an offset and sorts first. A due date exactly on the boundary must
+// follow the comparator.
+func TestSQLiteDateFilterBoundary(t *testing.T) {
+	db.LoadAndAssertFixtures(t)
+	s := db.NewSession()
+	defer s.Close()
+
+	u, err := user.GetUserByID(s, 1)
+	require.NoError(t, err)
+
+	boundary := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+	tasks := []*Task{
+		{Title: "before boundary", ProjectID: 1, DueDate: boundary.Add(-time.Hour)},
+		{Title: "on boundary", ProjectID: 1, DueDate: boundary},
+		{Title: "after boundary", ProjectID: 1, DueDate: boundary.Add(time.Second)},
+	}
+	for _, task := range tasks {
+		require.NoError(t, task.Create(s, u))
+	}
+
+	cases := []struct {
+		filter string
+		want   []string
+	}{
+		{filter: "due_date < 2027-01-01", want: []string{"before boundary"}},
+		{filter: "due_date >= 2027-01-01", want: []string{"on boundary", "after boundary"}},
+		{filter: "due_date = 2027-01-01", want: []string{"on boundary"}},
+		{filter: "due_date > 2027-01-01", want: []string{"after boundary"}},
+		{filter: "due_date <= 2027-01-01", want: []string{"before boundary", "on boundary"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.filter, func(t *testing.T) {
+			parsed, err := getTaskFiltersFromFilterString(tc.filter, "UTC")
+			require.NoError(t, err)
+			got, _, _, err := getRawTasksForProjects(s, []*Project{{ID: 1}}, u, &taskSearchOptions{
+				parsedFilters:  parsed,
+				filterTimezone: "UTC",
+			})
+			require.NoError(t, err)
+
+			titles := make([]string, 0, len(got))
+			for _, task := range got {
+				if strings.Contains(task.Title, "boundary") {
+					titles = append(titles, task.Title)
+				}
+			}
+			assert.Equal(t, tc.want, titles)
+		})
+	}
 }
